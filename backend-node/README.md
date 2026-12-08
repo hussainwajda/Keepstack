@@ -64,7 +64,13 @@ curl -b jar localhost:4000/auth/me
 | `pnpm typecheck` | `tsc --noEmit` |
 | `pnpm test` | 106 tests, no services needed |
 | `pnpm indexes` | Apply the indexes and print what's there |
-| `pnpm migrate` | Copy an existing Supabase registry in — see [docs/MIGRATION.md](docs/MIGRATION.md) |
+| `pnpm migrate:to-mongo` | Copy an existing Supabase registry in — see [docs/MIGRATION.md](docs/MIGRATION.md) |
+| `pnpm migrate:to-supabase` | Send this registry back out to Supabase, re-sealing secrets for a new user id |
+
+Both migrations also run from the repo root (`pnpm migrate:to-supabase -- …`), which forwards
+here with `pnpm --dir`. The names carry their direction because the two are not symmetrical and
+running the wrong one is hard to notice: `to-mongo` moves ciphertext verbatim, `to-supabase`
+decrypts and re-seals under a new user id.
 | `pnpm set-password -- you@example.com` | Set a password (migrated accounts arrive without one) |
 
 Runtime dependencies are `express`, `mongodb` and `tsx`. Password hashing, AES-GCM, scrypt,
@@ -251,7 +257,7 @@ same explanation.
 
 ## Migrating from Supabase
 
-`pnpm migrate` copies your accounts, projects, secrets, logs and audit trail across, **keeping
+`pnpm migrate:to-mongo` copies your accounts, projects, secrets, logs and audit trail across, **keeping
 your vault PIN working and every stored credential decryptable**. It is re-runnable and has a
 `--dry-run`.
 

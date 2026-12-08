@@ -24,19 +24,40 @@ export type KeyMigrationStatus = {
   columnDropped: boolean;
 };
 
+/**
+ * Has 0006 dropped `projects.anon_key`? Cached because that migration is irreversible.
+ *
+ * It is a separate query, and deliberately **not** a `head: true` one. `{ head: true }` makes
+ * postgrest-js issue a HEAD request, and PostgREST answers an error with no body — so
+ * supabase-js has nothing to build a `PostgrestError` from and produces a bare
+ * `{ message: "" }` with no `code`. A `error.code === "42703"` check against that can never
+ * match, so the dashboard threw an uninspectable `{message: ""}` on every render as soon as
+ * 0006 had been applied. `.limit(0)` keeps the probe free: a real error body on failure,
+ * zero rows transferred on success.
+ */
+let anonKeyDropped: boolean | null = null;
+
+async function anonKeyColumnDropped(): Promise<boolean> {
+  if (anonKeyDropped !== null) return anonKeyDropped;
+
+  const { error } = await supabaseService().from("projects").select("anon_key").limit(0);
+  if (error && error.code !== "42703") throw error; // 42703 = undefined_column
+  anonKeyDropped = !!error;
+  return anonKeyDropped;
+}
+
 export async function keyMigrationStatus(): Promise<KeyMigrationStatus> {
   // The Node backend never had a plaintext `anon_key` field, so there is nothing pending and
   // the dashboard's "encrypt your saved keys" banner should stay hidden. (Any plaintext keys
   // in a migrated Supabase registry were encrypted by the migration script itself.)
   if (usingNodeBackend()) return { pending: 0, columnDropped: true };
 
+  if (await anonKeyColumnDropped()) return { pending: 0, columnDropped: true };
+
   const { count, error } = await supabaseService()
     .from("projects")
     .select("id", { count: "exact", head: true })
     .not("anon_key", "is", null);
-
-  // 42703 = undefined_column, i.e. migration 0006 has already dropped it.
-  if (error?.code === "42703") return { pending: 0, columnDropped: true };
   if (error) throw error;
 
   return { pending: count ?? 0, columnDropped: false };

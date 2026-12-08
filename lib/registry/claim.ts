@@ -12,18 +12,39 @@ export type OrphanCount = { accounts: number; projects: number; total: number };
  * Counted with the service role because RLS deliberately hides unowned rows — that's the
  * whole reason the dashboard looks empty after migration 0003 and why this banner exists.
  */
+/**
+ * Does this table have a `user_id` yet? (It doesn't before migration 0003.)
+ *
+ * A separate probe, and deliberately not a `head: true` one. `{ head: true }` issues a HEAD
+ * request, PostgREST answers an error with no body, and supabase-js can then only produce a
+ * bare `{ message: "" }` with no `code` — so a `code === "42703"` check against a head query
+ * never matches and the caller throws something uninspectable instead of taking the
+ * pre-0003 branch below. `.limit(0)` returns the real error body and transfers no rows.
+ */
+async function ownerColumnMissing(
+  db: ReturnType<typeof supabaseService>,
+  table: "accounts" | "projects",
+): Promise<boolean> {
+  const { error } = await db.from(table).select("user_id").limit(0);
+  if (error && error.code !== "42703") throw error; // 42703 = undefined_column
+  return !!error;
+}
+
 export async function countOrphans(): Promise<OrphanCount> {
   const db = supabaseService();
+
+  // Pre-0003 the column doesn't exist yet; nothing to claim in that case.
+  const [accountsPre0003, projectsPre0003] = await Promise.all([
+    ownerColumnMissing(db, "accounts"),
+    ownerColumnMissing(db, "projects"),
+  ]);
+  if (accountsPre0003 || projectsPre0003) return { accounts: 0, projects: 0, total: 0 };
 
   const [accounts, projects] = await Promise.all([
     db.from("accounts").select("id", { count: "exact", head: true }).is("user_id", null),
     db.from("projects").select("id", { count: "exact", head: true }).is("user_id", null),
   ]);
 
-  // Pre-0003 the column doesn't exist yet; nothing to claim in that case.
-  if (accounts.error?.code === "42703" || projects.error?.code === "42703") {
-    return { accounts: 0, projects: 0, total: 0 };
-  }
   if (accounts.error) throw accounts.error;
   if (projects.error) throw projects.error;
 

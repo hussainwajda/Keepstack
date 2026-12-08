@@ -88,7 +88,7 @@ The **service role** key is required rather than the anon key: the migration has
 ### 2. Dry run
 
 ```bash
-pnpm migrate -- --dry-run
+pnpm migrate:to-mongo -- --dry-run
 ```
 
 ```
@@ -112,7 +112,7 @@ re-run.
 ### 3. Migrate
 
 ```bash
-pnpm migrate
+pnpm migrate:to-mongo
 ```
 
 ### 4. Give yourself a password
@@ -204,7 +204,7 @@ use keepstack
 db.dropDatabase()
 ```
 
-…then re-run `pnpm migrate`. Or just correct a key and re-run — every write is an upsert keyed
+…then re-run `pnpm migrate:to-mongo`. Or just correct a key and re-run — every write is an upsert keyed
 on the original primary key, so a second run fixes a partial first one instead of duplicating
 it.
 

@@ -214,7 +214,7 @@ a single code change** — the adapter contract says they never touch the regist
 this is what that rule was for. The app's own crypto and provider test suites run there unedited
 and pass.
 
-`cd backend-node && pnpm migrate` brings an existing Supabase registry across with your vault
+`cd backend-node && pnpm migrate:to-mongo` brings an existing Supabase registry across with your vault
 PIN still working and every stored credential still decryptable, which takes care: a secret's
 ciphertext is bound by AAD to its owner's id, so the migration preserves primary keys rather
 than reissuing them.

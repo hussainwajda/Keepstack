@@ -1,8 +1,11 @@
 /**
  * Copy an existing Supabase registry into MongoDB.
  *
- *   pnpm migrate -- --dry-run     # report what would move, write nothing
- *   pnpm migrate                  # do it
+ *   pnpm migrate:to-mongo -- --dry-run     # report what would move, write nothing
+ *   pnpm migrate:to-mongo                  # do it
+ *
+ * The reverse direction is `pnpm migrate:to-supabase` (scripts/migrate-to-supabase.ts). Mind
+ * the colons: `pnpm migrate:to-mongo` is a script name, `pnpm migrate to-mongo` is not.
  *
  * Needs the Supabase project's URL and **service role** key (it has to read `auth.users` and
  * every row regardless of RLS), plus this backend's `MONGODB_URI`. Re-runnable: every write
@@ -106,6 +109,37 @@ async function main(): Promise<void> {
   if (!DRY_RUN) await ensureIndexes();
 
   console.log(`\nMigrating ${supabaseUrl} -> MongoDB${DRY_RUN ? "  (dry run)" : ""}\n`);
+
+  /*
+   * Refuse an empty source.
+   *
+   * There is no such thing as a useful migration from a registry with no accounts and no
+   * projects, and an empty source is the exact signature of running this script when you
+   * meant `pnpm migrate:to-supabase` — the other direction. That mistake is expensive to
+   * notice, because every write here is an upsert that would quietly graft a Supabase-side
+   * user onto a live MongoDB registry rather than failing. So: stop here instead.
+   *
+   * The two scripts are named `migrate:to-mongo` and `migrate:to-supabase` so that a typo
+   * lands on no script at all instead of on the opposite direction. This check is the second
+   * line of defence, for when the direction is wrong but the command is spelled correctly.
+   */
+  // `.limit(0)` rather than `{ head: true }`: a HEAD request gets an error with no body, which
+  // supabase-js can only render as `{ message: "" }`, so a missing table would report as
+  // "nothing to migrate" instead of saying the schema isn't there. This still transfers no rows.
+  const [srcAccounts, srcProjects] = await Promise.all([
+    supabase.from("accounts").select("id", { count: "exact" }).limit(0),
+    supabase.from("projects").select("id", { count: "exact" }).limit(0),
+  ]);
+  for (const r of [srcAccounts, srcProjects]) {
+    if (r.error) throw new Error(`Reading the source registry failed: ${r.error.message}`);
+  }
+  if ((srcAccounts.count ?? 0) === 0 && (srcProjects.count ?? 0) === 0) {
+    throw new Error(
+      `${supabaseUrl} holds no accounts and no projects, so there is nothing here to migrate into MongoDB.\n` +
+        "    If you meant to move the other way — MongoDB -> Supabase — the command is:\n" +
+        "      pnpm migrate:to-supabase -- --to you@example.com --dry-run",
+    );
+  }
 
   // ── users ───────────────────────────────────────────────────────────────────
   //
