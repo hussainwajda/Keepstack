@@ -1,0 +1,5 @@
+# The Next.js app is what deploys here. `backend-node/` is a separate Express service with
+# its own package.json and dependencies; uploading it only risks confusing framework
+# detection and slows the upload. Nothing in the Next.js app imports from it — the two talk
+# over HTTP when `KEEPSTACK_BACKEND=node`, and that service is deployed on its own.
+backend-node
