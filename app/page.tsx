@@ -3,6 +3,9 @@ import { DownloadIcon } from "lucide-react";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { listAccounts, listProjects, schemaStatus, slotsUsed, toSafeProject } from "@/lib/registry";
+import { latestUsageForProjects } from "@/lib/usage";
+import { isQuotaRisk, projectResourceState, type ProjectResourceState } from "@/lib/usage/severity";
+import { QuotaBand, type QuotaRiskRow } from "@/components/providers/quota-band";
 import { claimAvailable } from "@/lib/registry/claim";
 import { currentUser } from "@/lib/backend/user";
 import { activeProviders, getProvider } from "@/lib/providers/registry";
@@ -59,6 +62,19 @@ export default async function Dashboard() {
     ),
   ]);
 
+  /*
+   * Resource state for every project, in **one** query.
+   *
+   * `latestUsage(id)` per project would be one round trip per project before first paint —
+   * twenty projects, twenty sequential queries — which is the shape this file has already been
+   * fixed for twice. `latestUsageForProjects` asks once and returns the newest reading per
+   * (project, metric) for all of them.
+   */
+  const usageByProject = await latestUsageForProjects(projects.map((p) => p.id));
+  const resourceStates = new Map<string, ProjectResourceState>(
+    projects.map((p) => [p.id, projectResourceState(p.id, usageByProject.get(p.id) ?? [])]),
+  );
+
   // A project counts as having a key if it's in the vault OR still in the legacy column.
   // These two don't depend on each other, so they go together — awaited in sequence they were
   // two round trips stacked in front of the first paint. `vaultStatus` is deduped per request
@@ -111,6 +127,29 @@ export default async function Dashboard() {
   const failing = projects.filter((p) => p.keep_alive && p.last_status === "error").length;
   const paused = projects.filter((p) => p.lifecycle === "paused" || p.lifecycle === "archived").length;
 
+  /*
+   * Quota risk, counted apart from pause risk and never summed with it.
+   *
+   * They are two different deaths: `atRisk` is a project about to be paused for being idle,
+   * `atQuotaRisk` is one about to blow a free-tier allowance because it was *used*. A single
+   * "at risk" number covering both would tell the reader nothing about which thing to do —
+   * the same reason the sweep reports `pinged`, `watched` and `checked` separately rather
+   * than one "processed".
+   */
+  const quotaRisks: QuotaRiskRow[] = projects
+    .filter((p) => {
+      const state = resourceStates.get(p.id);
+      return state ? isQuotaRisk(state) : false;
+    })
+    .map((p) => ({
+      projectId: p.id,
+      name: p.name,
+      provider: p.provider,
+      state: resourceStates.get(p.id)!,
+    }))
+    // Worst first, so the band's top row is the one to open.
+    .sort((a, b) => (b.state.worst?.fraction ?? 0) - (a.state.worst?.fraction ?? 0));
+
   const atRisk = projects.filter((p) => {
     if (!p.keep_alive) return false;
     const policy: Policy | undefined = policies[p.provider as ProviderId];
@@ -153,7 +192,9 @@ export default async function Dashboard() {
         <EncryptKeysNotice pending={keyMigration.pending} pinReady={pinReady} />
       )}
 
-      <div className="mb-5 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
+      <QuotaBand rows={quotaRisks} />
+
+      <div className="mb-5 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-7">
         <Stat value={accounts.length} label="Accounts" />
         <Stat value={projects.length} label="Projects" />
         <Stat value={keepAlive} label="Kept alive" />
@@ -164,6 +205,11 @@ export default async function Dashboard() {
           value={atRisk}
           label="At risk soon"
           tone={atRisk ? "warn" : undefined}
+        />
+        <Stat
+          value={quotaRisks.length}
+          label="At quota risk"
+          tone={quotaRisks.length ? "err" : undefined}
         />
       </div>
 
@@ -192,7 +238,12 @@ export default async function Dashboard() {
               </Link>
             </p>
           )}
-          <ProjectBoard projects={board} policies={policies} parseAction={parsePastedIdentifier} />
+          <ProjectBoard
+            projects={board}
+            policies={policies}
+            resources={Object.fromEntries(resourceStates)}
+            parseAction={parsePastedIdentifier}
+          />
         </>
       )}
     </>

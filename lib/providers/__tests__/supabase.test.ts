@@ -150,9 +150,14 @@ describe("policy", () => {
     assert.equal(c.ping, !!supabaseAdapter.ping);
     assert.equal(c.revive, !!supabaseAdapter.revive);
     assert.equal(c.health, !!supabaseAdapter.health);
-    // `watch` is false and there is no usage() — Supabase pauses, it doesn't meter.
-    assert.equal(c.watch, false);
-    assert.equal(supabaseAdapter.usage, undefined);
+    /*
+      `watch` became true with resource monitoring: the Management API still publishes no
+      usage endpoint, but it does run SQL, and `pg_database_size()` is a real reading. The
+      invariant that matters is the flag and the method agreeing — a UI that renders a usage
+      card from `capabilities.watch` must never find `usage` missing.
+    */
+    assert.equal(c.watch, true);
+    assert.equal(c.watch, !!supabaseAdapter.usage);
   });
 });
 

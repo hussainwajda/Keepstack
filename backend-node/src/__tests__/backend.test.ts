@@ -368,6 +368,8 @@ describe("usage arithmetic", () => {
     period_end: null,
     captured_at: new Date().toISOString(),
     captured_on: utcDay(new Date()),
+    source: "provider" as const,
+    note: null,
     ...over,
   });
 

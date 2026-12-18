@@ -8,6 +8,7 @@ import { signOut } from "@/app/auth/actions";
 import {
   DatabaseZapIcon,
   LayoutDashboardIcon,
+  ActivityIcon,
   FolderKanbanIcon,
   PlusIcon,
   ListIcon,
@@ -62,6 +63,12 @@ const menuSections: MenuSection[] = [
         label: "Dashboard",
         icon: <LayoutDashboardIcon className="sidebar-icon" />,
         href: "/",
+        direct: true,
+      },
+      {
+        label: "Resources",
+        icon: <ActivityIcon className="sidebar-icon" />,
+        href: "/resources",
         direct: true,
       },
     ],

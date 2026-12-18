@@ -107,6 +107,16 @@ export const recentLogs = (id: string, limit = 15) =>
 
 export const latestUsage = (id: string) => apiGet<{ usage: UsageRow[] }>(`/api/projects/${id}/usage`);
 
+/**
+ * Latest reading per metric across many projects, in one request.
+ *
+ * Project ids go in the query string as a comma-joined list rather than one request each —
+ * the dashboard asks for every project it is about to render, and N requests to the backend
+ * is the same N round trips the Supabase path exists to avoid.
+ */
+export const latestUsageForProjects = (projectIds: string[]) =>
+  apiGet<{ usage: UsageRow[] }>("/api/usage/latest", { projects: projectIds.join(",") });
+
 export const usageHistory = (id: string, metric: string, days = 30) =>
   apiGet<{ history: UsageRow[] }>(`/api/projects/${id}/usage/${encodeURIComponent(metric)}`, {
     days,

@@ -9,6 +9,7 @@ import type {
   PingOutcome,
   ProjectRef,
   ProviderAdapter,
+  UsageSnapshot,
 } from "./types";
 
 const BASE = "https://cloud.mongodb.com";
@@ -233,6 +234,11 @@ const projectFields: CredentialField[] = [
   },
 ];
 
+/** Compressed on-disk size, for the note beside the meter. Not the figure Atlas bills on. */
+function formatMb(bytes: number): string {
+  return `${(bytes / 1024 ** 2).toFixed(1)} MB`;
+}
+
 export const mongodbAdapter: ProviderAdapter = {
   id: "mongodb",
   name: "MongoDB Atlas",
@@ -241,7 +247,12 @@ export const mongodbAdapter: ProviderAdapter = {
   capabilities: {
     discover: true,
     ping: true,
-    watch: false,
+    /*
+      True since the resource-monitoring work, and the comment this replaces explained why it
+      used to be false: Atlas has no free-tier usage API. It still doesn't — but the driver
+      has `dbStats`, and that is a real measurement. See `usage()`.
+    */
+    watch: true,
     // M0 can be *created* through the Clusters API but not modified, and `paused: false` is
     // an M10+ operation — so there is no API path back from a free-tier pause.
     revive: false,
@@ -510,17 +521,117 @@ export const mongodbAdapter: ProviderAdapter = {
     }
   },
 
-  /*
-   * No `usage()`, deliberately.
+  /**
+   * Storage, measured through the driver rather than the Admin API.
    *
-   * Atlas publishes no per-cluster consumption for free tiers, so the only thing this could
-   * return is the plan's ceilings with a value of 0 — and a meter reading "0 B of 0.5 GB"
-   * states a measurement that was never taken. M0's hard limits are shown as facts by the
-   * plan-limits card instead, which is the honest surface for a number nobody measured.
+   * `docs/PROVIDERS.md` recorded that Atlas publishes no per-cluster usage for free tiers, so
+   * a meter here could only ever have read "0 B of 0.5 GB" — a measurement that was never
+   * taken. That was right about the **Admin API** and wrong about the **driver**.
    *
-   * It did exist, unreachable behind `capabilities.watch: false`, until the cross-provider
-   * test in `__tests__/registry.test.ts` asserted that flags and methods agree.
+   * Atlas's unsupported-commands list blocks `dbStats` only on the `local` and `config`
+   * databases, so it answers for every database a user actually made. Summing `dataSize` and
+   * `indexSize` across them is a real reading against M0's real 512 MB ceiling. And it costs
+   * nothing extra: the adapter already opens a driver connection for every ping, so this is
+   * the same connection shape, opened and closed the same way.
+   *
+   * What stays unmeasurable, and stays in the plan-limits card as a stated fact rather than a
+   * meter: **connections** (`serverStatus` is unsupported on M0), **ops/sec** (no API), and
+   * the **10 GB per rolling 7 days** transfer allowance (no API). The Admin API's
+   * `measurements` endpoints are assumed to refuse free clusters — the error-code table has
+   * `NO_FREE_TIER_API` and `UNSUPPORTED_FOR_CURRENT_PLAN` — and are not called here, because
+   * a per-sweep 403 is a cost with no return.
    */
+  async usage(project: ProjectRef, credentials: Credentials): Promise<UsageSnapshot[]> {
+    const uri = credentials.connection_string;
+    if (!uri) {
+      throw new Error(
+        "Atlas reports no usage over its API for free clusters, so Keepstack measures it with the driver — which needs the cluster's connection string. Add one under this project's credentials, or leave it blank to stay on alerts only.",
+      );
+    }
+
+    const { MongoClient } = await import("mongodb");
+    const client = new MongoClient(uri, {
+      // The same budget as the ping, for the same reason: a paused cluster hangs for the
+      // whole timeout, and enough of them in a row would exhaust the cron on their own.
+      serverSelectionTimeoutMS: 8000,
+      connectTimeoutMS: 8000,
+      socketTimeoutMS: 10_000,
+      maxPoolSize: 1,
+      appName: "keepstack",
+      retryWrites: false,
+    });
+
+    try {
+      await client.connect();
+
+      const admin = client.db("admin");
+      const { databases } = (await admin.admin().listDatabases({ nameOnly: true })) as {
+        databases: { name: string }[];
+      };
+
+      let dataSize = 0;
+      let storageSize = 0;
+      let indexSize = 0;
+      let collections = 0;
+      let measured = 0;
+
+      for (const { name } of databases) {
+        // `dbStats` is refused on these two, and they are not the user's data anyway.
+        if (name === "local" || name === "config") continue;
+        try {
+          const stats = (await client.db(name).command({ dbStats: 1 })) as {
+            dataSize?: number;
+            storageSize?: number;
+            indexSize?: number;
+            collections?: number;
+          };
+          dataSize += stats.dataSize ?? 0;
+          storageSize += stats.storageSize ?? 0;
+          indexSize += stats.indexSize ?? 0;
+          collections += stats.collections ?? 0;
+          measured++;
+        } catch {
+          // One database refusing the command must not lose the figures from the others.
+          // A partial sum is reported as such below rather than silently presented as whole.
+        }
+      }
+
+      if (measured === 0) {
+        throw new Error(
+          "The cluster accepted a connection but refused dbStats on every database. The ping user may lack the `read` role on them.",
+        );
+      }
+
+      /*
+       * The ceiling. Atlas counts an M0's 512 MB against data plus indexes, so that is what
+       * the value is — `storageSize` is the compressed on-disk figure and would flatter it.
+       *
+       * Only applied when the cluster really is an M0: a Flex or paid cluster has no such
+       * ceiling, and measuring one against 512 MB would paint a healthy cluster red. Without
+       * a known instance size the reading is reported with no limit, which charts but
+       * does not claim.
+       */
+      const instanceSize = project.metadata.instance_size as string | undefined;
+      const limitValue = instanceSize === "M0" ? 512 * 1024 ** 2 : null;
+      const partial = measured < databases.filter((d) => d.name !== "local" && d.name !== "config").length;
+
+      return [
+        {
+          metric: "storage_bytes",
+          value: dataSize + indexSize,
+          limitValue,
+          unit: "bytes",
+          periodStart: null,
+          periodEnd: null,
+          source: "derived",
+          note: `Measured by Keepstack with dbStats across ${measured} database${measured === 1 ? "" : "s"} (${collections} collections, ${formatMb(storageSize)} on disk compressed). Atlas publishes no usage API for free clusters.${partial ? " Some databases refused the command, so this is a partial sum." : ""}`,
+        },
+      ];
+    } finally {
+      // Always, even on failure: a leaked connection on an M0 counts against its 500 cap.
+      await client.close().catch(() => {});
+    }
+  },
 
   async overview(credentials: Credentials): Promise<AccountOverview> {
     const clusters = await this.discover!(credentials);

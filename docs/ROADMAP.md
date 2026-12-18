@@ -296,14 +296,67 @@ a successful keep-alive.
 
 ---
 
+## ☑ Phase 5.5 — Resource monitoring
+
+Out of sequence, and worth recording as its own phase because it changed two adapters'
+capabilities and added the first surface that spans every project.
+
+- `lib/usage/metrics.ts` and `lib/usage/severity.ts` — the metric vocabulary and the single
+  severity authority, lifted out of `usage-meters.tsx` so the dashboard, the pages and (later)
+  alerts read one definition. Pure, so both copy into `backend-node/` unedited
+- `latestUsageForProjects()` on both backends — the dashboard's rollup in **one** query
+- **Supabase** `watch: false → true`: database size, file storage, connections and a 30-day
+  active-user count derived through the Management API's SQL endpoint, plus disk utilisation
+  and request counts where available, with the organization's plan deciding whether a Free
+  ceiling applies at all
+- **Atlas** `watch: false → true`: storage from `dbStats`, inside the driver connection the
+  ping already opens
+- `/projects/[id]/resources` and `/resources` — per-project detail with history charts against
+  a safe-pace reference, and a cross-project meter list
+- Dashboard: an **At quota risk** tile counted apart from pause risk, a critical band naming
+  the metric and the number, a worst-metric meter in the table and a risk sort
+- Migration `0008`: `source` and `note`, so a derived reading says it is ours
+
+**Verify:** a Neon project shows a non-zero storage figure (it showed 0 B before — see below);
+a Supabase project shows a real database size; a reading forced stale renders as *Unknown*
+rather than *Healthy*; the dashboard's query count does not grow with the number of projects.
+**Must not break:** the cron budget. It doesn't — Atlas folds into the connection it already
+opened, and Supabase's two extra calls per project per day sit against a 120/minute limit.
+
+**Two real bugs found and fixed on the way, both of the same kind:** a number nobody could
+read being rendered as a number rather than as an absence.
+
+1. **Neon's storage meter had been reporting zero.** It read
+   `project.synthetic_storage_size`, which Neon's current spec marks *"Deprecated: always
+   returns 0"* — so every Neon project rendered `0 B / 512 MB`, 0%, with a green tick and the
+   word *Healthy*. The consumption metric that replaces it was already being requested by the
+   same function and never read.
+2. **A stale reading was indistinguishable from a fresh one.** Nothing looked at `captured_at`,
+   so a three-week-old snapshot rendered exactly like this morning's. Severity now has an
+   `unknown` state that outranks `ok`, and `isQuotaRisk` deliberately excludes it — a tile that
+   counts "I don't know" alongside "nearly out" produces a number nobody can act on.
+
+A third was caught by *looking at the rendered chart* rather than by a test: the x-axis printed
+the first and last **reading's** dates while the axis itself ran to the end of the billing
+period, so a chart whose right edge was 1 January was labelled 9 December — misstating every
+horizontal distance on it, including the gap to the pace line.
+
+`quota_events` (crossing history, for "new vs ongoing" alerts) is deliberately **not** built:
+its only consumer is Phase 8's alert delivery, and building the log before the consumer would
+be guessing at its shape.
+
+Full research, design and the corrections to it: **[docs/RESOURCE_MONITORING.md](RESOURCE_MONITORING.md)**.
+
+---
+
 ## ☐ Phase 8 — Cross-provider polish
 
 Where five adapters start feeling like one product.
 
 - **Paste anything, from any provider** — the search box runs every adapter's `parse()`: Supabase `.env`, Neon connection string, Atlas SRV URI, Upstash endpoint, Appwrite project ID
 - Unified dashboard: provider filter, grouping, risk sort, "which account owns this?" answered across all five
-- Alerts: email + Discord/Slack webhooks for pause risk, failing pings, quota headroom, deletion countdowns; per-user quiet hours
-- Usage charts and a 90-day history view
+- Alerts: email + Discord/Slack webhooks for pause risk, failing pings, quota headroom, deletion countdowns; per-user quiet hours. Quota headroom already has its state — `MetricState` carries severity and reason — so this phase adds delivery and the `quota_events` crossing log, not classification
+- ~~Usage charts and a 90-day history view~~ — done in Phase 5.5
 - Onboarding that walks a new user from zero to first provider
 - Export/import of the whole registry as JSON
 

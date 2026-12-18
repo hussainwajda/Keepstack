@@ -1,5 +1,5 @@
 import { projects, usageSnapshots } from "../db/collections";
-import type { ProjectDoc } from "../db/documents";
+import type { ProjectDoc, UsageSnapshotDoc } from "../db/documents";
 import { newId } from "../db/ids";
 import { owned, scopeFor, type Scope } from "../db/scope";
 import { vaultConfigured } from "../crypto/env";
@@ -95,6 +95,8 @@ export async function captureUsage(project: ProjectDoc): Promise<WatchResult> {
             period_start: s.periodStart ? new Date(s.periodStart) : null,
             period_end: s.periodEnd ? new Date(s.periodEnd) : null,
             captured_at: capturedAt,
+            source: s.source ?? "provider",
+            note: s.note ?? null,
           },
           $setOnInsert: {
             _id: newId(),
@@ -180,6 +182,39 @@ export async function usageHistory(
 }
 
 export type UsageRow = ReturnType<typeof toUsageRow>;
+
+/**
+ * Latest reading per metric for *many* projects, in one aggregation.
+ *
+ * The dashboard needs this and `latestUsage` cannot give it to it: one call per project is
+ * one round trip per project before first paint. Sorting newest-first and then grouping by
+ * (project, metric) lets Mongo hand back exactly the newest document per pair — `$first`
+ * after a `$sort` is the aggregation equivalent of Postgres's `distinct on`.
+ */
+export async function latestUsageForProjects(scope: Scope, projectIds: string[]) {
+  if (projectIds.length === 0) return [];
+
+  const docs = await usageSnapshots()
+    .aggregate<UsageSnapshotDoc>([
+      { $match: { ...owned(scope), project_id: { $in: projectIds } } },
+      { $sort: { captured_at: -1 } },
+      { $group: { _id: { p: "$project_id", m: "$metric" }, doc: { $first: "$$ROOT" } } },
+      { $replaceRoot: { newRoot: "$doc" } },
+    ])
+    .toArray();
+
+  return docs.map(toUsageRow);
+}
+
+/*
+ * No prune function here, deliberately.
+ *
+ * The Supabase side needed `pruneUsageSnapshots()` in its sweep because nothing else was
+ * going to delete anything. This collection carries a 400-day TTL index instead
+ * (src/db/indexes.ts), so MongoDB expires old readings on its own — the same arrangement
+ * `ping_logs` already has, and the same 400 days docs/ARCHITECTURE.md §4 specifies. The two
+ * backends therefore agree on the retention window while reaching it differently.
+ */
 
 /**
  * Days of headroom at the current burn rate.

@@ -226,7 +226,8 @@ export async function pingProjects({
   const all = await keepAliveProjects(userId);
   const candidates = all.filter((p) => !provider || p.provider === provider);
 
-  const { captureUsage, projectsWithUsageOn, utcDay } = await import("@/lib/usage");
+  const { captureUsage, projectsWithUsageOn, pruneUsageSnapshots, utcDay } =
+    await import("@/lib/usage");
 
   /*
    * Which projects already have today's usage reading.
@@ -342,10 +343,14 @@ export async function pingProjects({
 
   results.push(...skipped);
 
-  // Housekeeping: keep 90 days of logs.
-  await supabaseService()
-    .from("ping_logs")
-    .delete()
-    .lt("created_at", new Date(Date.now() - 90 * DAY_MS).toISOString());
+  // Housekeeping: 90 days of logs, 400 days of usage readings. Snapshots were previously
+  // pruned by nothing at all, which is fine until the first user with a year of history.
+  await Promise.all([
+    supabaseService()
+      .from("ping_logs")
+      .delete()
+      .lt("created_at", new Date(Date.now() - 90 * DAY_MS).toISOString()),
+    pruneUsageSnapshots(),
+  ]);
   return results;
 }

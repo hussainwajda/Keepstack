@@ -55,6 +55,22 @@ tell users to create a **scoped** PAT, not a legacy one.
 | **Revive** | `POST /v1/projects/{ref}/restore` (and `/restore/cancel`) — Keepstack can un-pause a project from its own UI |
 | Rotate | `PATCH /v1/projects/{ref}/database/password` |
 | Org context | `GET /v1/organizations`, `GET /v1/organizations/{slug}/projects` — lets us show real free-slot counts instead of assuming 2 |
+| **Plan** | `GET /v1/organizations/{slug}` → `plan: free \| pro \| team \| enterprise \| platform`. Decides whether a Free ceiling may be attached to a reading at all — measuring a Pro project against 500 MB would paint a healthy database red |
+| **Watch (SQL)** | `POST /v1/projects/{ref}/database/query` with a single guarded statement: `pg_database_size()`, `pg_stat_activity`, `storage.objects` metadata and a 30-day `auth.users` count. **Derived** readings — ours, not Supabase's, and labelled so |
+| Watch (disk) | `GET /v1/projects/{ref}/config/disk/util` → `fs_used_bytes`, `fs_size_bytes`, `fs_avail_bytes`. Opportunistic: the sibling `POST` is plan-gated and this `GET` may be too, so a 4xx records nothing |
+| Watch (requests) | `GET /v1/projects/{ref}/analytics/endpoints/usage.api-counts?interval=…` → auth/REST/storage/realtime counts. No published free-tier ceiling, so a trend with no meter |
+
+**What the Management API will not report, at all.** The strings `egress`, `mau` and
+`bandwidth` appear **zero times** in the entire OpenAPI document — they are organization-level
+billing figures, visible only in the dashboard. `GET /v1/projects/{ref}/analytics/endpoints/metrics`
+is a full Prometheus scrape that would answer the compute questions, but Supabase's pricing page
+lists the metrics endpoint as **excluded from the Free plan**. Both are surfaced in the UI as
+named blind spots rather than estimated; see `lib/usage/consequence.ts`.
+
+**A better endpoint for the ping.** `POST /v1/projects/{ref}/database/query/read-only` now
+exists alongside `database/query` and takes the `database:read` scope instead of
+`database:write`. A keep-alive that only ever runs `select 1` has no business asking for write
+scope, so the ping uses it; both are still marked Beta, so the fallbacks stay.
 
 **Secrets worth capturing.** Account login password (personal), PAT (server), anon key (server),
 **database password** (personal by default — set at project creation, never retrievable
@@ -101,7 +117,17 @@ about — days of headroom left at the current burn rate.
 | --- | --- |
 | Discover | `GET /projects`, `GET /projects/{id}`, `GET /users/me/organizations` |
 | Topology | `GET /projects/{id}/branches`, `GET /projects/{id}/endpoints` |
-| **Watch** | `GET /consumption_history/v2/projects` — requires `org_id`, `from`, `to` (RFC 3339), `granularity` (`hourly` ≤168 h, `daily` ≤60 d, `monthly` ≤1 y), `metrics` (`compute_unit_seconds`, `root_branch_bytes_month`, `public_network_transfer_bytes`, …). CU-seconds ÷ 3600 = CU-hours |
+| **Watch** | `GET /consumption_history/v2/projects` — requires `org_id`, `from`, `to` (RFC 3339), `granularity` (`hourly` ≤168 h, `daily` ≤60 d, `monthly` ≤1 y), `metrics` (`compute_unit_seconds`, `active_time_seconds`, `root_branch_bytes_month`, `public_network_transfer_bytes`, …). CU-seconds ÷ 3600 = CU-hours |
+| Period | `GET /projects/{id}` → `consumption_period_start` / `consumption_period_end`. Use these, not the calendar month: headroom is wrong for any account whose period doesn't start on the 1st. (`quota_reset_at` is deprecated in favour of `consumption_period_end`.) |
+| Quotas | `GET /projects/{id}` → `settings.quota` (`compute_time_seconds`, `active_time_seconds`, `written_data_bytes`, `data_transfer_bytes`, `logical_size_bytes`). A quota the **user** set, which beats the published plan limit because it is the one that will actually stop their compute |
+
+> ⚠️ **`synthetic_storage_size` and `data_storage_bytes_hour` are deprecated and always return 0.**
+> Keepstack read the first of them for its storage meter until the resource-monitoring work,
+> so every Neon project rendered `0 B / 512 MB`, 0%, with a green tick and the word *Healthy* —
+> a confident wrong answer about the exact thing the panel existed to report. Storage now comes
+> from `root_branch_bytes_month` in the consumption history, which the adapter was already
+> requesting and never reading. Worth remembering as the shape of failure to design against:
+> an unreadable figure must render as *absent*, never as zero.
 | Control | `POST /projects/{id}/endpoints/{eid}/suspend` and `/start` — we expose *suspend* as a "stop burning quota" button, the opposite of a ping |
 | Rotate | `POST /projects/{id}/branches/{bid}/roles/{role}/reset_password` |
 
@@ -128,6 +154,15 @@ cluster per project, so a user with five free clusters has five Atlas projects.
 connections**, with a warning email 7 days before and another after. Resume is possible at any time
 unless the paused cluster ran a MongoDB version Atlas can no longer restore. *(Some third-party
 guides still say 60 days; the official free-cluster limits page says 30. Trust 30.)*
+
+**Measuring an M0, which the Admin API will not do.** Atlas publishes no per-cluster usage for
+free tiers, and the error-code table (`NO_FREE_TIER_API`, `FEATURE_UNSUPPORTED`,
+`UNSUPPORTED_FOR_CURRENT_PLAN`) says the measurement endpoints are the wrong door. The **driver**
+is the right one: the unsupported-commands list blocks `dbStats` only on the `local` and
+`config` databases, so summing `dataSize + indexSize` across the user's own databases is a real
+reading against the real 512 MB ceiling — and it costs nothing extra, because the adapter
+already opens a driver connection for every ping. `serverStatus` **is** unsupported on M0, so
+the connection count stays unmeasurable and stays a stated fact rather than a meter.
 
 Other M0 limits worth surfacing in the UI: 0.5 GB storage, 500 connections, 100 ops/sec throttle,
 10 GB in / 10 GB out per rolling 7 days, 100 databases / 500 collections, daily snapshots (4 kept).
@@ -268,6 +303,8 @@ Sources: [Feb 2026 changelog](https://appwrite.io/changelog/entry/2026-02-20-1),
 | Ping transport | Mgmt API SQL | — | `mongodb` driver | Redis REST | — |
 | Auto-revive | ✅ `/restore` | n/a | ❌ | ❌ | ❌ |
 | Needs a password stored server-side | no | no | **yes** (SRV string) | no | no |
+| Reports usage | ✅ derived (SQL) | ✅ API | ✅ derived (`dbStats`) | ✅ API | Phase 7 |
+| Unmeasurable limits | egress, billed MAU, compute metrics | — | connections, ops/sec, 7-day transfer | commands/sec | — |
 
 ## Deliberately deferred
 

@@ -181,6 +181,16 @@ export type UsageSnapshotDoc = {
    * no volatility question at all.
    */
   captured_on: string;
+  /**
+   * Where the number came from: `provider` if the provider reported it, `derived` if
+   * Keepstack measured it itself because the provider will not. Optional, so a collection
+   * written before resource monitoring needs no backfill — `toUsageRow` defaults it.
+   *
+   * The Postgres side of this is migration 0008; the reasoning is written up there.
+   */
+  source?: "provider" | "derived";
+  /** One clause naming how a derived reading was measured, shown next to its meter. */
+  note?: string | null;
   legacy_id?: number;
 };
 

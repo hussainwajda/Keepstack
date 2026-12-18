@@ -74,6 +74,20 @@
 
   /* Meter track: a lighter step of the same ramp, so state reads across the whole bar. */
   --meter-track: oklch(0.93 0.015 155);
+  /*
+    One track per severity, each a lighter step of its *own* fill's ramp.
+
+    The meter's whole trick is that state reads across the entire bar rather than only where
+    the fill stops — which only works while the track and the fill share a hue. A red fill on
+    a green track breaks that: the empty part of the bar says "healthy" while the full part
+    says "nearly out". These three are the same lightness and a fraction of the chroma of
+    `--warning`, `--destructive` and the muted ink, at their hues.
+  */
+  --meter-track-warning: oklch(0.93 0.035 70);
+  --meter-track-critical: oklch(0.93 0.04 27);
+  --meter-track-unknown: oklch(0.93 0.004 247);
+  /* Chart chrome: hairline grid and the dashed pace reference, both one step off surface. */
+  --chart-grid: oklch(0.91 0.005 247);
 
   /* Density 8/10 — dashboard scale. */
   --space-1: 0.25rem;
@@ -136,6 +150,10 @@
     --chart-5: oklch(0.7 0.18 22);
 
     --meter-track: oklch(0.32 0.025 160);
+    --meter-track-warning: oklch(0.33 0.045 80);
+    --meter-track-critical: oklch(0.33 0.05 22);
+    --meter-track-unknown: oklch(0.31 0.006 247);
+    --chart-grid: oklch(0.33 0.008 247);
   }
 }
 
@@ -184,6 +202,10 @@
   --chart-5: oklch(0.7 0.18 22);
 
   --meter-track: oklch(0.32 0.025 160);
+  --meter-track-warning: oklch(0.33 0.045 80);
+  --meter-track-critical: oklch(0.33 0.05 22);
+  --meter-track-unknown: oklch(0.31 0.006 247);
+  --chart-grid: oklch(0.33 0.008 247);
 }
 
 @theme inline {
@@ -223,6 +245,10 @@
   --color-chart-4: var(--chart-4);
   --color-chart-5: var(--chart-5);
   --color-meter-track: var(--meter-track);
+  --color-meter-track-warning: var(--meter-track-warning);
+  --color-meter-track-critical: var(--meter-track-critical);
+  --color-meter-track-unknown: var(--meter-track-unknown);
+  --color-chart-grid: var(--chart-grid);
 
   --font-sans: var(--font-fira-sans), ui-sans-serif, system-ui, sans-serif;
   --font-mono: var(--font-fira-code), ui-monospace, SFMono-Regular, Menlo, monospace;

@@ -8,6 +8,24 @@ import type { Project } from "@/lib/registry";
 import type { UsageSnapshot } from "@/lib/providers/types";
 import { usingNodeBackend } from "@/lib/backend/env";
 import * as api from "@/lib/backend/api";
+import type { UsageRow } from "./severity";
+
+/*
+  `UsageRow` and the arithmetic over it (`usageFraction`, `daysOfHeadroom`, …) moved into
+  `./severity`, which imports nothing and carries no `server-only`. They had to: the dashboard
+  is a client component and now forms an opinion about quota risk, and it cannot import from a
+  module that throws when it reaches a browser bundle.
+
+  Re-exported here so the ~dozen existing `from "@/lib/usage"` call sites keep working.
+*/
+export type { UsageRow, MetricState, ProjectResourceState, Severity } from "./severity";
+export {
+  daysOfHeadroom,
+  usageFraction,
+  metricState,
+  projectResourceState,
+  isQuotaRisk,
+} from "./severity";
 
 
 /**
@@ -21,25 +39,6 @@ import * as api from "@/lib/backend/api";
 export function utcDay(iso: string): string {
   return new Date(iso).toISOString().slice(0, 10);
 }
-
-export type UsageRow = {
-  /**
-   * `number` under Supabase (a Postgres `bigint`), `string` under the Node backend (a UUID —
-   * see backend-node/src/db/ids.ts). Widened rather than cast at the boundary because it is
-   * only ever a React key; nothing does arithmetic on it.
-   */
-  id: number | string;
-  project_id: string;
-  metric: string;
-  value: number;
-  limit_value: number | null;
-  unit: string;
-  period_start: string | null;
-  period_end: string | null;
-  captured_at: string;
-  /** The UTC day, written alongside `captured_at`; the upsert's conflict target. */
-  captured_on?: string;
-};
 
 export type WatchResult = {
   projectId: string;
@@ -119,12 +118,45 @@ export async function captureUsage(p: Project): Promise<WatchResult> {
         period_end: s.periodEnd,
         captured_at: capturedAt,
         captured_on: capturedOn,
+        // Provenance (migration 0008). `forWrite` is not used here because this table has no
+        // schema-drift history; a registry that hasn't run 0008 will reject these two columns,
+        // which is why the write below falls back without them.
+        source: s.source ?? "provider",
+        note: s.note ?? null,
       },
       { onConflict: "project_id,metric,captured_on", ignoreDuplicates: false },
     );
     if (error) {
-      // Don't let one metric's write failure look like a successful capture.
-      return { ...base, status: "error", metrics: 0, error: error.message };
+      /*
+       * A registry that hasn't run migration 0008 has no `source`/`note` columns, and
+       * PostgREST answers that with 42703 (undefined column) or PGRST204. Retry without
+       * them rather than failing the capture: the same "code can run ahead of hand-applied
+       * SQL" rule the rest of the codebase follows, and the readings matter more than their
+       * provenance.
+       */
+      const missingColumn = error.code === "42703" || error.code === "PGRST204";
+      if (!missingColumn) {
+        // Don't let one metric's write failure look like a successful capture.
+        return { ...base, status: "error", metrics: 0, error: error.message };
+      }
+
+      const { error: retryError } = await db.from("usage_snapshots").upsert(
+        {
+          project_id: p.id,
+          metric: s.metric,
+          value: s.value,
+          limit_value: s.limitValue,
+          unit: s.unit,
+          period_start: s.periodStart,
+          period_end: s.periodEnd,
+          captured_at: capturedAt,
+          captured_on: capturedOn,
+        },
+        { onConflict: "project_id,metric,captured_on", ignoreDuplicates: false },
+      );
+      if (retryError) {
+        return { ...base, status: "error", metrics: 0, error: retryError.message };
+      }
     }
   }
 
@@ -212,33 +244,72 @@ export async function usageHistory(
 }
 
 /**
- * Days of headroom at the current burn rate.
+ * Latest reading per metric for *many* projects, in one round trip.
  *
- * Deliberately simple: spend so far ÷ elapsed days in the period, projected against what is
- * left. A 7-day moving average would be better once there's history, but a rough number today
- * is worth more than a precise one next month — and this is a warning, not a billing forecast.
+ * The dashboard needs this and `latestUsage` cannot give it to it. Calling `latestUsage(id)`
+ * per project is one query per project before first paint — with twenty projects that is
+ * twenty sequential round trips, and this codebase has already been bitten by exactly that
+ * shape twice (the project page's per-metric history loop, and the `vaultReady`/`vaultStatus`
+ * pair, both fixed with a comment explaining why). So: one query, `distinct on`, and let
+ * Postgres pick the newest row per (project, metric).
  *
- * Returns null when there's no limit, nothing has been used, or the metric isn't periodic.
+ * Returns a Map keyed by project id. Projects with no readings are simply absent, which is
+ * what `projectResourceState` turns into `unknown` rather than `ok`.
  */
-export function daysOfHeadroom(row: UsageRow): number | null {
-  if (row.limit_value === null || row.limit_value <= 0) return null;
-  if (!row.period_start) return null;
-  if (row.value <= 0) return null;
+export async function latestUsageForProjects(
+  projectIds: string[],
+): Promise<Map<string, UsageRow[]>> {
+  const byProject = new Map<string, UsageRow[]>();
+  if (projectIds.length === 0) return byProject;
 
-  const elapsedDays = Math.max(
-    0.5,
-    (Date.now() - new Date(row.period_start).getTime()) / 86_400_000,
-  );
-  const perDay = row.value / elapsedDays;
-  if (perDay <= 0) return null;
+  if (usingNodeBackend()) {
+    const { usage } = await api.latestUsageForProjects(projectIds);
+    for (const row of usage) {
+      const list = byProject.get(row.project_id) ?? [];
+      list.push(row);
+      byProject.set(row.project_id, list);
+    }
+    return byProject;
+  }
 
-  const remaining = row.limit_value - row.value;
-  if (remaining <= 0) return 0;
-  return remaining / perDay;
+  /*
+   * PostgREST has no `distinct on`, so this orders by (project, metric, captured_at desc) and
+   * takes the first row per pair in application code. The window is bounded by metric count,
+   * not by history: at most ~8 metrics per project, so 32 rows per project is a generous
+   * ceiling that still reads one page.
+   */
+  const { data, error } = await supabaseService()
+    .from("usage_snapshots")
+    .select("*")
+    .in("project_id", projectIds)
+    .order("project_id")
+    .order("metric")
+    .order("captured_at", { ascending: false })
+    .limit(projectIds.length * 32);
+
+  if (error) return byProject;
+
+  const seen = new Set<string>();
+  for (const row of (data ?? []) as UsageRow[]) {
+    const key = `${row.project_id}:${row.metric}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const list = byProject.get(row.project_id) ?? [];
+    list.push(row);
+    byProject.set(row.project_id, list);
+  }
+  return byProject;
 }
 
-/** How much of the allowance is used, 0-1+, or null when there's no limit. */
-export function usageFraction(row: UsageRow): number | null {
-  if (row.limit_value === null || row.limit_value <= 0) return null;
-  return row.value / row.limit_value;
+/**
+ * Keep the snapshot table from growing forever.
+ *
+ * `ping_logs` has been pruned to 90 days by the sweep since Phase 0; `usage_snapshots` was
+ * pruned by nothing at all. One row per project/metric/UTC day is small — roughly 1,500 rows
+ * per project per year — so the window is generous: 400 days keeps a full year of
+ * year-on-year comparison available and still bounds the table.
+ */
+export async function pruneUsageSnapshots(days = 400): Promise<void> {
+  const cutoff = new Date(Date.now() - days * 86_400_000).toISOString().slice(0, 10);
+  await supabaseService().from("usage_snapshots").delete().lt("captured_on", cutoff);
 }

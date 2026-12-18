@@ -24,6 +24,29 @@ const FREE_LIMITS = {
   transferBytes: 5 * 1024 ** 3,
 } as const;
 
+/**
+ * The fields of Neon's project record this adapter reads.
+ *
+ * Narrow on purpose: naming only what is used keeps it obvious which fields a change to the
+ * Neon API could break, and `synthetic_storage_size` is deliberately absent so nothing can
+ * reach for the always-zero field again by accident.
+ */
+type NeonProjectRecord = {
+  org_id?: string;
+  consumption_period_start?: string;
+  consumption_period_end?: string;
+  branch_logical_size_limit_bytes?: number;
+  settings?: {
+    quota?: {
+      compute_time_seconds?: number;
+      active_time_seconds?: number;
+      written_data_bytes?: number;
+      data_transfer_bytes?: number;
+      logical_size_bytes?: number;
+    };
+  };
+};
+
 async function api(
   key: string,
   path: string,
@@ -225,9 +248,21 @@ export const neonAdapter: ProviderAdapter = {
   /**
    * Consumption for the current billing period.
    *
-   * `/consumption_history/v2/projects` needs an `org_id`, which not every key has, so this
-   * falls back to the per-project `GET /projects/{id}` figures. That is less precise but
-   * always available, and a headroom warning from approximate data beats no warning.
+   * `/consumption_history/v2/projects` needs an `org_id`, which not every key has, so the
+   * project record is read either way — it carries the real consumption period, and the
+   * period is what makes a headroom projection mean anything.
+   *
+   * **Two things here were wrong and are worth recording.** The storage figure used to come
+   * from `project.synthetic_storage_size`, which Neon's current API spec marks
+   * *"Deprecated: always returns 0"* — so every Neon project's storage meter rendered
+   * `0 B / 512 MB`, 0%, with a green tick and the word "Healthy". A confident wrong answer
+   * about the exact thing the panel exists to report. Storage now comes from the consumption
+   * history's `root_branch_bytes_month`, which this function was already *requesting* and
+   * then never reading out of `totals`.
+   *
+   * And the period used to be assumed to be the calendar month. Neon publishes
+   * `consumption_period_start` / `consumption_period_end` on the project; using them means
+   * `daysOfHeadroom` is right for an account whose period doesn't start on the 1st.
    */
   async usage(project: ProjectRef, credentials: Credentials): Promise<UsageSnapshot[]> {
     const key = credentials.api_key;
@@ -235,9 +270,36 @@ export const neonAdapter: ProviderAdapter = {
 
     const snapshots: UsageSnapshot[] = [];
     const now = new Date();
-    const periodStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
 
-    const orgId = project.metadata.org_id as string | undefined;
+    // Read the project first: it tells us the period, the quotas the user set, and the
+    // branch size limit. Everything after this is measured against those.
+    const projectRes = await api(key, `/projects/${encodeURIComponent(project.externalId)}`);
+    const p = projectRes.ok
+      ? (projectRes.data as { project?: NeonProjectRecord })?.project
+      : undefined;
+
+    // The API's own period where it gives one; the calendar month only as a fallback.
+    const periodStart = p?.consumption_period_start
+      ? new Date(p.consumption_period_start)
+      : new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
+    const periodEnd = p?.consumption_period_end
+      ? new Date(p.consumption_period_end)
+      : new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1));
+    const period = {
+      periodStart: periodStart.toISOString(),
+      periodEnd: periodEnd.toISOString(),
+    };
+
+    /*
+     * A quota the *user* set on the project beats the published plan limit, because it is the
+     * one that will actually stop their compute. `settings.quota` is absent unless they set
+     * one, so the plan limits remain the normal case.
+     */
+    const quota = p?.settings?.quota ?? {};
+    const limit = (quotaValue: number | undefined, planLimit: number): number =>
+      typeof quotaValue === "number" && quotaValue > 0 ? quotaValue : planLimit;
+
+    const orgId = (project.metadata.org_id as string | undefined) ?? p?.org_id;
     if (orgId) {
       const params = new URLSearchParams({
         org_id: orgId,
@@ -249,6 +311,7 @@ export const neonAdapter: ProviderAdapter = {
       // Repeated params, which is how the API takes a metric list.
       for (const m of [
         "compute_unit_seconds",
+        "active_time_seconds",
         "root_branch_bytes_month",
         "public_network_transfer_bytes",
       ]) {
@@ -258,13 +321,15 @@ export const neonAdapter: ProviderAdapter = {
       const res = await api(key, `/consumption_history/v2/projects?${params}`);
       if (res.ok) {
         const data = res.data as {
-          projects?: { periods?: { consumption?: { metrics?: { metric_name: string; value: number }[] }[] }[] }[];
+          projects?: {
+            periods?: { consumption?: { metrics?: { metric_name: string; value: number }[] }[] }[];
+          }[];
         };
 
         const totals: Record<string, number> = {};
-        for (const p of data.projects ?? []) {
-          for (const period of p.periods ?? []) {
-            for (const c of period.consumption ?? []) {
+        for (const proj of data.projects ?? []) {
+          for (const per of proj.periods ?? []) {
+            for (const c of per.consumption ?? []) {
               for (const m of c.metrics ?? []) {
                 totals[m.metric_name] = (totals[m.metric_name] ?? 0) + m.value;
               }
@@ -277,44 +342,64 @@ export const neonAdapter: ProviderAdapter = {
             metric: "compute_cu_hours",
             // The API reports CU-seconds; the plan is quoted in CU-hours.
             value: totals.compute_unit_seconds / 3600,
-            limitValue: FREE_LIMITS.computeCuHours,
+            limitValue: limit(
+              quota.compute_time_seconds ? quota.compute_time_seconds / 3600 : undefined,
+              FREE_LIMITS.computeCuHours,
+            ),
             unit: "CU-hours",
-            periodStart: periodStart.toISOString(),
-            periodEnd: now.toISOString(),
+            ...period,
           });
         }
+
+        if (totals.active_time_seconds !== undefined && quota.active_time_seconds) {
+          // Only reported when the user set a quota for it: Neon's Free plan publishes no
+          // active-time ceiling, and a meter with an invented limit is worse than none.
+          snapshots.push({
+            metric: "active_time_seconds",
+            value: totals.active_time_seconds,
+            limitValue: quota.active_time_seconds,
+            unit: "seconds",
+            ...period,
+          });
+        }
+
         if (totals.public_network_transfer_bytes !== undefined) {
           snapshots.push({
             metric: "transfer_bytes",
             value: totals.public_network_transfer_bytes,
-            limitValue: FREE_LIMITS.transferBytes,
+            limitValue: limit(quota.data_transfer_bytes, FREE_LIMITS.transferBytes),
             unit: "bytes",
-            periodStart: periodStart.toISOString(),
-            periodEnd: now.toISOString(),
+            ...period,
           });
         }
-      }
-    }
 
-    // Storage is a point-in-time figure, so read it from the project either way.
-    const projectRes = await api(key, `/projects/${encodeURIComponent(project.externalId)}`);
-    if (projectRes.ok) {
-      const p = (projectRes.data as { project?: { synthetic_storage_size?: number } })?.project;
-      if (p?.synthetic_storage_size !== undefined) {
-        snapshots.push({
-          metric: "storage_bytes",
-          value: p.synthetic_storage_size,
-          limitValue: FREE_LIMITS.storageBytes,
-          unit: "bytes",
-          periodStart: null,
-          periodEnd: null,
-        });
+        /*
+         * Storage. A level rather than a budget, so it carries no period — which is also what
+         * stops `daysOfHeadroom` projecting a burn rate from it.
+         *
+         * `root_branch_bytes_month` is a byte-month figure over the window we asked for, and
+         * we asked for one month at monthly granularity, so it reads as bytes. That is an
+         * approximation of a level, and it is the best one the non-deprecated API offers.
+         */
+        if (totals.root_branch_bytes_month !== undefined) {
+          snapshots.push({
+            metric: "storage_bytes",
+            value: totals.root_branch_bytes_month,
+            limitValue: limit(
+              quota.logical_size_bytes ?? p?.branch_logical_size_limit_bytes,
+              FREE_LIMITS.storageBytes,
+            ),
+            unit: "bytes",
+            periodStart: null,
+            periodEnd: null,
+          });
+        }
       }
     }
 
     if (snapshots.length === 0) {
       throw new Error(
-        "Neon returned no consumption data. An organization-scoped API key is needed for compute and transfer figures.",
+        "Neon returned no consumption data. An organization-scoped API key is needed for compute, storage and transfer figures — a key scoped to a single project cannot read the consumption history endpoint.",
       );
     }
 

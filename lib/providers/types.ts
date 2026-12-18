@@ -149,6 +149,20 @@ export type UsageSnapshot = {
   unit: string;
   periodStart: string | null;
   periodEnd: string | null;
+  /**
+   * Where the number came from.
+   *
+   *   provider — the provider reported it
+   *   derived  — Keepstack measured it itself, because the provider will not report it
+   *
+   * The UI has to be able to say which. "487 MB of 500 MB" carries different weight when the
+   * figure came from `pg_database_size()` than when the provider published it, and a reader
+   * who cannot tell cannot judge it. Omitted means `provider`, so an adapter written before
+   * this field existed needs no edit.
+   */
+  source?: "provider" | "derived";
+  /** One clause naming how a derived reading was measured, shown next to the meter. */
+  note?: string | null;
 };
 
 export type ConnectionStrings = {

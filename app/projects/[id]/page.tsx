@@ -1,5 +1,6 @@
+import Link from "next/link";
 import { notFound } from "next/navigation";
-import { ArrowUpRightIcon } from "lucide-react";
+import { ActivityIcon, ArrowUpRightIcon } from "lucide-react";
 import { getProject, listAccounts, listProjects, recentLogs, slotsUsed, toSafeProject } from "@/lib/registry";
 import { getProvider } from "@/lib/providers/registry";
 import { providerOptions } from "@/lib/providers/options";
@@ -26,6 +27,7 @@ import { UsageMeters } from "@/components/providers/usage-meters";
 import { PlanLimits, hasPlanLimits } from "@/components/providers/plan-limits";
 import { ProviderSetup, hasProviderSetup } from "@/components/providers/provider-setup";
 import { latestUsage, usageHistory } from "@/lib/usage";
+import { projectResourceState } from "@/lib/usage/severity";
 import { deleteProject, pingNow } from "@/app/actions";
 import { cn } from "@/lib/utils";
 
@@ -61,14 +63,31 @@ export default async function ProjectPage({ params }: { params: Promise<{ id: st
 
   const storedByKind = new Map(secrets.map((s) => [s.kind, s.id]));
 
-  // Quota meters for `watch` providers. Nothing is fetched for a `ping` provider — Supabase
-  // publishes no per-project usage, and an empty card would imply it does.
+  /*
+   * Quota meters for `watch` providers. Nothing is fetched for a provider that reports no
+   * usage — an empty card would imply a measurement that was never taken.
+   *
+   * Severity is no longer computed in the component: `projectResourceState` classifies the
+   * rows here, so this card, the dashboard rollup and the resource page cannot disagree about
+   * whether 71% is a problem. It also sorts worst-first, so the metric that matters is the
+   * one at the top of the card.
+   */
   const usage = adapter.capabilities.watch ? await latestUsage(id) : [];
+  const resourceState = projectResourceState(id, usage);
   // One request per metric, in parallel. These were awaited in a loop, so a project with four
   // quota meters paid four round trips end to end before the page could render at all.
-  const usageTrends: Record<string, Awaited<ReturnType<typeof usageHistory>>> = Object.fromEntries(
+  const usageTrends: Record<string, { t: number; value: number }[]> = Object.fromEntries(
     await Promise.all(
-      usage.map(async (row) => [row.metric, await usageHistory(id, row.metric)] as const),
+      resourceState.metrics.map(
+        async (m) =>
+          [
+            m.metric,
+            (await usageHistory(id, m.metric)).map((r) => ({
+              t: new Date(r.captured_at).getTime(),
+              value: r.value,
+            })),
+          ] as const,
+      ),
     ),
   );
   const secretSlots: SecretSlot[] = adapter.projectFields.map((f) => ({
@@ -130,6 +149,19 @@ export default async function ProjectPage({ params }: { params: Promise<{ id: st
               <ArrowUpRightIcon aria-hidden />
             </a>
           </Button>
+          {/*
+            The way in to the resource monitor. Shown only when the provider reports something
+            measurable: a button that leads to a page explaining there is nothing to show is
+            worse than no button.
+          */}
+          {adapter.capabilities.watch && (
+            <Button asChild variant="outline" size="sm">
+              <Link href={`/projects/${project.id}/resources`}>
+                <ActivityIcon aria-hidden />
+                Resources
+              </Link>
+            </Button>
+          )}
           {adapter.capabilities.discover && (
             <form action={refreshStatus}>
               <input type="hidden" name="project_id" value={project.id} />
@@ -283,7 +315,11 @@ export default async function ProjectPage({ params }: { params: Promise<{ id: st
                     </SubmitButton>
                   </form>
                 </div>
-                <UsageMeters rows={usage} history={usageTrends} />
+                <UsageMeters
+                  states={resourceState.metrics}
+                  history={usageTrends}
+                  projectId={project.id}
+                />
                 <p className="text-muted-foreground text-xs">
                   {adapter.policy.summary}
                 </p>

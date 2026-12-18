@@ -12,10 +12,11 @@
     "start": "next start",
     "typecheck": "tsc --noEmit",
     "lint": "next lint",
-    "test": "pnpm test:crypto && pnpm test:providers && pnpm test:vault",
+    "test": "pnpm test:crypto && pnpm test:providers && pnpm test:vault && pnpm test:usage",
     "test:crypto": "KEEPSTACK_MASTER_KEY=dGVzdC1tYXN0ZXIta2V5LWZvci11bml0LXRlc3RzLW9ubHk= KEEPSTACK_PIN_PEPPER=dGVzdC1waW4tcGVwcGVyLWZvci11bml0LXRlc3RzLW9ubHk= tsx --conditions=react-server --test lib/crypto/__tests__/*.test.ts",
     "test:providers": "KEEPSTACK_MASTER_KEY=dGVzdC1tYXN0ZXIta2V5LWZvci11bml0LXRlc3RzLW9ubHk= KEEPSTACK_PIN_PEPPER=dGVzdC1waW4tcGVwcGVyLWZvci11bml0LXRlc3RzLW9ubHk= tsx --conditions=react-server --test lib/providers/__tests__/*.test.ts",
-    "test:vault": "KEEPSTACK_MASTER_KEY=dGVzdC1tYXN0ZXIta2V5LWZvci11bml0LXRlc3RzLW9ubHk= KEEPSTACK_PIN_PEPPER=dGVzdC1waW4tcGVwcGVyLWZvci11bml0LXRlc3RzLW9ubHk= tsx --conditions=react-server --test lib/vault/__tests__/*.test.ts"
+    "test:vault": "KEEPSTACK_MASTER_KEY=dGVzdC1tYXN0ZXIta2V5LWZvci11bml0LXRlc3RzLW9ubHk= KEEPSTACK_PIN_PEPPER=dGVzdC1waW4tcGVwcGVyLWZvci11bml0LXRlc3RzLW9ubHk= tsx --conditions=react-server --test lib/vault/__tests__/*.test.ts",
+    "test:usage": "KEEPSTACK_MASTER_KEY=dGVzdC1tYXN0ZXIta2V5LWZvci11bml0LXRlc3RzLW9ubHk= KEEPSTACK_PIN_PEPPER=dGVzdC1waW4tcGVwcGVyLWZvci11bml0LXRlc3RzLW9ubHk= tsx --conditions=react-server --test lib/usage/__tests__/*.test.ts"
   },
   "dependencies": {
     "@radix-ui/react-dialog": "1.1.15",

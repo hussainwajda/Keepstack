@@ -109,6 +109,11 @@ export function toUsageRow(doc: UsageSnapshotDoc) {
     period_end: iso(doc.period_end),
     captured_at: isoRequired(doc.captured_at),
     captured_on: doc.captured_on,
+    // Defaulted rather than optional on the wire: the Next.js app's severity module reads
+    // this on every row, and a shape that is sometimes absent is a shape every caller has to
+    // guard. A document written before 0008's equivalent reads as `provider`, which it was.
+    source: doc.source ?? ("provider" as const),
+    note: doc.note ?? null,
   };
 }
 

@@ -14,7 +14,8 @@ it's confusing, so here is the whole sequence in one place.
 | 2 | `0002_multi_provider.sql` | SQL editor | Multi-provider columns |
 | 3 | `0003_auth_and_rls.sql` | SQL editor | Profiles, ownership, **RLS on** |
 | 4 | `0005_vault.sql` | SQL editor | Vault tables |
-| 4b | `0007_usage_snapshots.sql` | SQL editor | Usage tracking for `watch` providers (Neon) |
+| 4b | `0007_usage_snapshots.sql` | SQL editor | Usage tracking for `watch` providers |
+| 4c | `0008_usage_provenance.sql` | SQL editor | Marks which readings Keepstack measured itself |
 | 5 | **Environment** | `.env.local` / Vercel | `NEXT_PUBLIC_SUPABASE_ANON_KEY`, `KEEPSTACK_MASTER_KEY`, `KEEPSTACK_PIN_PEPPER` |
 | 6 | **Sign in** | the app | Google, or email + password |
 | 7 | **Claim your rows** | dashboard banner | Needs `KEEPSTACK_ALLOW_LEGACY_CLAIM=true` |
@@ -39,6 +40,18 @@ the database. So the app does the move, and this migration only verifies and cle
 
 Both refuse to run while their precondition is unmet, and both are safe to attempt early — a
 failed attempt changes nothing.
+
+## The two that can run whenever
+
+`0007` and `0008` only add things — a table and two columns. They verify nothing and destroy
+nothing, so they can run at any point after `0003`, in any order relative to the app-side steps.
+
+The app also works before either of them. Without `0007` there is nowhere to record usage, so
+`projectsWithUsageOn` returns an empty set and every project simply looks due — a wasted read,
+not a failure. Without `0008` the upsert's `source` and `note` columns don't exist, and
+`captureUsage` retries without them rather than losing the reading: provenance is the only
+thing missing in the meantime, and the resource pages treat an absent `source` as `provider`,
+which is what it was. Same "code can run ahead of hand-applied SQL" rule as everything else here.
 
 ## Nothing is urgent
 

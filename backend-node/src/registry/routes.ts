@@ -2,7 +2,7 @@ import { Router } from "express";
 import { requireUser, scope } from "../auth/middleware";
 import { handler, param } from "../http/handler";
 import { badRequest } from "../http/errors";
-import { latestUsage, usageHistory } from "../jobs/usage";
+import { latestUsage, latestUsageForProjects, usageHistory } from "../jobs/usage";
 import { projectIdsWithStoredKey } from "../vault/secrets";
 import {
   createAccount,
@@ -163,6 +163,30 @@ registryRoutes.get(
      */
     await findProject(scope(req), id);
     res.json({ usage: await latestUsage(scope(req), id) });
+  }),
+);
+
+/**
+ * Latest reading per metric across several projects, in one request.
+ *
+ * Project ids arrive as a comma-joined `projects` query parameter, because the dashboard asks
+ * for every project it is about to render and one request each would be the same N round
+ * trips the aggregation exists to avoid.
+ *
+ * No per-project ownership check, and none is needed: `latestUsageForProjects` is scoped, so
+ * an id belonging to someone else simply contributes no rows. That differs from the
+ * single-project route above — which checks explicitly so a foreign id 404s like every other
+ * project route — because here a 404 for one id in a batch of twenty would be the wrong shape
+ * of answer. The batch returns what the caller may see.
+ */
+registryRoutes.get(
+  "/usage/latest",
+  requireUser,
+  handler(async (req, res) => {
+    const raw = typeof req.query.projects === "string" ? req.query.projects : "";
+    const ids = raw.split(",").map((s) => s.trim()).filter(Boolean);
+    if (ids.length > 500) throw badRequest("Too many project ids in one request (max 500).");
+    res.json({ usage: await latestUsageForProjects(scope(req), ids) });
   }),
 );
 

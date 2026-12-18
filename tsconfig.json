@@ -17,5 +17,19 @@
     "paths": { "@/*": ["./*"] }
   },
   "include": ["next-env.d.ts", "**/*.ts", "**/*.tsx", ".next/types/**/*.ts"],
-  "exclude": ["node_modules"]
+  /*
+    `backend-node` is excluded deliberately, and the deployment breaks without it.
+
+    It is a separate package with its own `package.json`, its own `node_modules` and its own
+    `tsconfig.json` — Express, not Next.js. The root `include` glob above matches every `.ts`
+    file in the repository, which pulls its sources into *this* project's type check, where
+    `express` and `@types/express` are not installed. Locally that happens to work, because
+    `backend-node/node_modules` exists after `pnpm install` in that directory. On Vercel only
+    the root package is installed, so `next build` fails with `Cannot find module 'express'`
+    in a file Next.js never bundles.
+
+    Nothing is lost: `pnpm --dir backend-node typecheck` covers every one of those files
+    against the config that actually describes them.
+  */
+  "exclude": ["node_modules", "backend-node"]
 }
