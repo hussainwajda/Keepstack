@@ -9,10 +9,9 @@ import { SEVERITY_UI } from "@/components/charts/severity";
 import { BlindSpots, MetricReport } from "@/components/providers/resource-report";
 import { PlanLimits, hasPlanLimits } from "@/components/providers/plan-limits";
 import { ProviderBadge } from "@/components/providers/provider-badge";
-import { SubmitButton } from "@/components/buttons";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
-import { refreshUsage } from "@/app/providers/actions";
+import { RefreshUsage } from "@/components/providers/refresh-usage";
 import { cn } from "@/lib/utils";
 
 export const dynamic = "force-dynamic";
@@ -98,14 +97,7 @@ export default async function ResourcesPage({ params }: { params: Promise<{ id: 
                 <ArrowUpRightIcon aria-hidden />
               </a>
             </Button>
-            {adapter.capabilities.watch && (
-              <form action={refreshUsage}>
-                <input type="hidden" name="project_id" value={project.id} />
-                <SubmitButton size="sm" pending="Reading…">
-                  Refresh now
-                </SubmitButton>
-              </form>
-            )}
+            {adapter.capabilities.watch && <RefreshUsage projectId={project.id} />}
           </div>
         </div>
       </div>

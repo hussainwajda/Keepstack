@@ -22,7 +22,8 @@ import { UnlockDialog } from "@/components/vault/unlock-dialog";
 import { PausedBanner } from "@/components/providers/paused-banner";
 import { HealthPanel } from "@/components/providers/health-panel";
 import { ConnectionStrings } from "@/components/providers/connection-strings";
-import { refreshStatus, refreshUsage } from "@/app/providers/actions";
+import { refreshStatus } from "@/app/providers/actions";
+import { RefreshUsage } from "@/components/providers/refresh-usage";
 import { UsageMeters } from "@/components/providers/usage-meters";
 import { PlanLimits, hasPlanLimits } from "@/components/providers/plan-limits";
 import { ProviderSetup, hasProviderSetup } from "@/components/providers/provider-setup";
@@ -308,12 +309,7 @@ export default async function ProjectPage({ params }: { params: Promise<{ id: st
               <CardContent className="grid gap-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <h2 className="text-sm font-semibold">Usage this period</h2>
-                  <form action={refreshUsage}>
-                    <input type="hidden" name="project_id" value={project.id} />
-                    <SubmitButton variant="outline" size="sm" pending="Reading…">
-                      Refresh
-                    </SubmitButton>
-                  </form>
+                  <RefreshUsage projectId={project.id} label="Refresh" variant="outline" />
                 </div>
                 <UsageMeters
                   states={resourceState.metrics}

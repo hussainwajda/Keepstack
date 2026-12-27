@@ -13,6 +13,23 @@ import { Badge } from "@/components/ui/badge";
  * Two steps on purpose. A sync can import a dozen projects and re-home others, and seeing
  * exactly what will change beats finding out afterwards.
  */
+/**
+ * One side of a change, as a line of prose.
+ *
+ * `String(value)` was fine while every synced field was a string, and became
+ * `[object Object]` the moment `metadata` joined the diff. An object is summarised by its
+ * keys, which is the useful part here: the point of a metadata change is which keys the
+ * provider filled in, not their values.
+ */
+function showValue(value: unknown): string {
+  if (value === null || value === undefined) return "—";
+  if (typeof value === "object") {
+    const keys = Object.keys(value as Record<string, unknown>);
+    return keys.length ? keys.join(" + ") : "nothing";
+  }
+  return String(value);
+}
+
 export function SyncPanel({
   accountId,
   provider,
@@ -133,7 +150,7 @@ export function SyncPanel({
                       <li key={u.id} className="text-muted-foreground text-xs">
                         {u.name}:{" "}
                         {Object.entries(u.changes)
-                          .map(([f, c]) => `${f} ${String(c.from ?? "—")} → ${String(c.to)}`)
+                          .map(([f, c]) => `${f} ${showValue(c.from)} → ${showValue(c.to)}`)
                           .join(", ")}
                       </li>
                     ))}

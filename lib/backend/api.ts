@@ -176,7 +176,12 @@ export const refreshStatus = (id: string) =>
   );
 
 export const refreshUsage = (id: string) =>
-  apiPost<{ result: Record<string, unknown> }>(`/api/projects/${id}/usage`);
+  // Narrower than `Record<string, unknown>` so the caller can report the outcome without
+  // casting. Mirrors `WatchResult`, but spelled out to keep this module free of server-only
+  // imports.
+  apiPost<{ result: { status: string; metrics: number; error: string | null } }>(
+    `/api/projects/${id}/usage`,
+  );
 
 export const restoreProject = (id: string) =>
   apiPost<{ ok: boolean; notice: string }>(`/api/projects/${id}/restore`);

@@ -106,6 +106,31 @@ export async function planSync(
       changes.region = { from: row.region, to: d.region };
     }
 
+    /*
+     * Provider metadata, merged rather than replaced.
+     *
+     * A project added by hand has no provider metadata at all, and until this existed nothing
+     * ever filled it in: the diff above compared three columns and `metadata` was not one of
+     * them. That is invisible until something needs a key from it — `usage()` needs
+     * `organization_slug` to know whether a Free-plan ceiling applies, and the Atlas reader
+     * needs `instance_size` to know whether 512 MB is the right ceiling. Without them the
+     * readings still chart, but they can never claim a limit, so the meters stay empty for
+     * reasons no screen explains.
+     *
+     * Merged, because the two sides own different keys: discovery owns the provider-derived
+     * ones, the user owns `ping_table`, which they chose. A wholesale replace would delete a
+     * hand-picked ping table on the next sync, so discovery wins only on the keys it reports.
+     */
+    const backfilled = Object.entries(d.metadata).filter(
+      ([k, v]) => JSON.stringify(row.metadata?.[k]) !== JSON.stringify(v),
+    );
+    if (backfilled.length > 0) {
+      changes.metadata = {
+        from: row.metadata ?? {},
+        to: { ...(row.metadata ?? {}), ...d.metadata },
+      };
+    }
+
     if (Object.keys(changes).length > 0) {
       plan.toUpdate.push({ id: row.id, name: row.name, changes, discovered: d });
     } else {

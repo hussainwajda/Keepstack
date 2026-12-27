@@ -96,6 +96,23 @@ export async function planSync(
       changes.region = { from: row.region, to: d.region };
     }
 
+    /*
+     * Provider metadata, merged rather than replaced — the same backfill the Supabase
+     * backend does, for the same reason. A hand-added project carries no provider metadata,
+     * and the diff above never filled it in, so `usage()` could not tell whether a Free-plan
+     * ceiling applied and the meters stayed empty. Discovery wins only on the keys it reports,
+     * so a user-chosen `ping_table` survives the sync.
+     */
+    const backfilled = Object.entries(d.metadata).filter(
+      ([k, v]) => JSON.stringify(row.metadata?.[k]) !== JSON.stringify(v),
+    );
+    if (backfilled.length > 0) {
+      changes.metadata = {
+        from: row.metadata ?? {},
+        to: { ...(row.metadata ?? {}), ...d.metadata },
+      };
+    }
+
     if (Object.keys(changes).length > 0) {
       plan.toUpdate.push({ id: row._id, name: row.name, changes, discovered: d });
     } else {

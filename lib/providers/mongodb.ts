@@ -624,7 +624,7 @@ export const mongodbAdapter: ProviderAdapter = {
           periodStart: null,
           periodEnd: null,
           source: "derived",
-          note: `Measured by Keepstack with dbStats across ${measured} database${measured === 1 ? "" : "s"} (${collections} collections, ${formatMb(storageSize)} on disk compressed). Atlas publishes no usage API for free clusters.${partial ? " Some databases refused the command, so this is a partial sum." : ""}`,
+          note: `Measured by Keepstack with dbStats across ${measured} database${measured === 1 ? "" : "s"} (${collections} collections, ${formatMb(storageSize)} on disk compressed). Atlas publishes no usage API for free clusters.${partial ? " Some databases refused the command, so this is a partial sum." : ""}${limitValue === null ? " No limit is shown because this cluster's tier was never recorded: sync its account to read the tier from the Admin API, after which an M0 is measured against 512 MB. A reading without a ceiling is deliberate — scoring a paid cluster against the free limit would invent a problem." : ""}`,
         },
       ];
     } finally {

@@ -605,11 +605,25 @@ export const supabaseAdapter: ProviderAdapter = {
     /** A Free-plan ceiling, or null when the plan says it doesn't apply or isn't known. */
     const ceiling = (v: number): number | null => (onFreePlan === true ? v : null);
 
-    // ── 1. SQL, the dependable path.
-    const sqlRes = await api(pat, `/projects/${encodeURIComponent(ref)}/database/query`, {
-      method: "POST",
-      body: JSON.stringify({ query: STATS_SQL, read_only: true }),
-    });
+    /*
+     * ── 1. SQL, the dependable path.
+     *
+     * `database/query/read-only`, for the reason spelled out in `ping` above: the plain
+     * `database/query` endpoint demands the `database:write` OAuth scope no matter what the
+     * request body says, and `read_only: true` in the body does not change that. Asking for
+     * write scope to run a `select` would have punished exactly the users who followed the
+     * setup copy and scoped their token tightly — their ping would succeed and their usage
+     * read would come back 403, which reads as "Supabase is broken" rather than "the scope is
+     * wrong".
+     */
+    const sqlRes = await api(
+      pat,
+      `/projects/${encodeURIComponent(ref)}/database/query/read-only`,
+      {
+        method: "POST",
+        body: JSON.stringify({ query: STATS_SQL }),
+      },
+    );
 
     if (sqlRes.ok) {
       // The endpoint returns an array of rows; our query returns exactly one.

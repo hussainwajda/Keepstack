@@ -351,18 +351,44 @@ export async function buildConnectionStrings(
   }
 }
 
-/** Read a `watch` provider's usage on demand. */
-export async function refreshUsage(fd: FormData) {
+/**
+ * Read a `watch` provider's usage on demand.
+ *
+ * Returns the outcome rather than discarding it. A usage read fails for reasons the user can
+ * act on — most often a missing personal access token — and the page it is pressed from shows
+ * "No readings yet" either way. Swallowing the error therefore made a credential problem look
+ * like an empty history, and left pressing the button again as the only thing to try.
+ */
+export async function refreshUsage(
+  _: ActionNotice | null,
+  fd: FormData,
+): Promise<ActionNotice> {
   const userId = await requireUser();
 
+  /** A capture outcome, phrased for someone reading it next to the button they pressed. */
+  const report = (status: string, metrics: number, error: string | null): ActionNotice => {
+    if (status !== "ok") return { error: error ?? "The usage read failed.", notice: null };
+    // A successful read of nothing is not a failure, but it must not look like a success
+    // either: the provider answered, and had no measurable quota to report.
+    if (metrics === 0) {
+      return { error: null, notice: "The provider answered, but reported no measurable limit." };
+    }
+    return { error: null, notice: `Read ${metrics} metric${metrics === 1 ? "" : "s"}.` };
+  };
+
   if (usingNodeBackend()) {
-    await api.refreshUsage(str(fd, "project_id"));
-    revalidatePath("/", "layout");
-    return;
+    try {
+      const { result } = await api.refreshUsage(str(fd, "project_id"));
+      revalidatePath("/", "layout");
+      return report(result.status, result.metrics, result.error);
+    } catch (e) {
+      return { error: (e as Error).message, notice: null };
+    }
   }
 
   const project = await ownedProject(userId, str(fd, "project_id"));
   const { captureUsage } = await import("@/lib/usage");
-  await captureUsage(project);
+  const result = await captureUsage(project);
   revalidatePath("/", "layout");
+  return report(result.status, result.metrics, result.error);
 }
