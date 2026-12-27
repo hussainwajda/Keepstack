@@ -8,4 +8,10 @@ export const KEEP_ALIVE_SQL = `create table if not exists public.keep_alive (
 insert into public.keep_alive (id) values (1) on conflict do nothing;
 alter table public.keep_alive enable row level security;
 drop policy if exists "keep_alive readable" on public.keep_alive;
-create policy "keep_alive readable" on public.keep_alive for select to anon using (true);`;
+create policy "keep_alive readable" on public.keep_alive for select to anon using (true);
+
+-- RLS decides which ROWS a role may see; it does not grant access to the table itself.
+-- Both layers are required, and new Supabase projects no longer grant anon table
+-- privileges by default — without this line the ping fails with 42501.
+grant usage on schema public to anon;
+grant select on public.keep_alive to anon;`;
